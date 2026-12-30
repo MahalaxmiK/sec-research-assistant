@@ -3,7 +3,8 @@
 Usage: python src/ingest/fetch_filings.py
 
 Needs SEC_USER_AGENT in a .env file in the repo root. Only each filing's main
-document is saved, not its exhibits. Amended filings (such as 10-K/A) are ignored.
+document is saved, not its exhibits. Its URL goes in a .meta.json file beside it.
+Amended filings (such as 10-K/A) are ignored.
 """
 
 import json
@@ -113,6 +114,12 @@ def save_filing(ticker, cik, filing, user_agent):
         partial.write_bytes(fetch(url, user_agent))
         partial.replace(path)
         status = "Saved"
+
+    # The file name alone cannot rebuild the URL, and answers need it to cite.
+    details = path.with_suffix(".meta.json")
+    partial = details.with_name(details.name + ".part")
+    partial.write_text(json.dumps({"source_url": url}, indent=2), encoding="utf-8")
+    partial.replace(details)
 
     size_kb = path.stat().st_size / 1024
     print(f"{status}: {path.relative_to(ROOT)} ({size_kb:,.0f} KB)\n  from {url}")

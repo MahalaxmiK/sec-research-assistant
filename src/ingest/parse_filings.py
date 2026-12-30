@@ -69,6 +69,11 @@ MAX_SHARE = 0.70
 SAYS_NONE = re.compile(r"(none|not applicable)\.?$", re.I)
 MAX_NONE_CHARS = 500
 
+# If more than this share of a filing comes before its first section, the split
+# has missed something. The cover and contents are normally 1 to 3%.
+MAX_UNSAVED_SHARE = 0.10
+NOT_SPLIT = "Full filing (not split)"
+
 BLOCK_TAGS = {
     "address", "blockquote", "body", "br", "center", "dd", "div", "dl", "dt",
     "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "table", "ul",
@@ -290,6 +295,19 @@ def split_filing(document, form):
     return sections
 
 
+def why_not_split(document, sections, form):
+    """Return why a split cannot be trusted, or "" if it can."""
+    if form == "8-K":
+        return ""
+    if not any(section["key"] in KEY_SECTIONS[form] for section in sections):
+        return "none of its key sections were found"
+    unsaved = text_length(document.lines[: sections[0]["start"]])
+    share = unsaved / text_length(document.lines)
+    if share > MAX_UNSAVED_SHARE:
+        return f"{share:.0%} of its text comes before the first section found"
+    return ""
+
+
 def item_order(key):
     part, item = key
     number = re.match(r"\d+", item)[0]
@@ -341,7 +359,15 @@ def check_sections(sections, form, total_chars):
     return warnings
 
 
-def save_sections(path, ticker, form, filing_date, sections):
+def read_source_url(path):
+    """Return the EDGAR URL that fetch_filings.py saved, or "" if there is none."""
+    details = path.with_suffix(".meta.json")
+    if not details.exists():
+        return ""
+    return json.loads(details.read_text(encoding="utf-8")).get("source_url", "")
+
+
+def save_sections(path, ticker, form, filing_date, source_url, sections):
     records = [
         {
             "ticker": ticker,
@@ -349,6 +375,7 @@ def save_sections(path, ticker, form, filing_date, sections):
             "filing_date": filing_date,
             "section_name": section["name"],
             "source_file": path.name,
+            "source_url": source_url,
             "text": "\n".join(section["lines"]),
         }
         for section in sections
@@ -377,21 +404,34 @@ def parse_filing(path):
     document = read_document(path)
     sections = split_filing(document, form)
     total_chars = text_length(document.lines)
+    problem = why_not_split(document, sections, form)
+    if problem:
+        sections = [
+            {"key": None, "name": NOT_SPLIT, "start": 0, "lines": document.lines}
+        ]
+        warnings = [f"could not split this filing: {problem}. Kept it as one section"]
+        if not total_chars:
+            warnings.append("no text found")
+    else:
+        warnings = check_sections(sections, form, total_chars)
+
+    source_url = read_source_url(path)
+    if not source_url:
+        warnings.append("no EDGAR URL saved; run src/ingest/fetch_filings.py again")
 
     print(f"  {'Section':<90} {'Characters':>10}")
     for section in sections:
         name = section["name"]
         name = name if len(name) <= 90 else name[:87] + "..."
         print(f"  {name:<90} {text_length(section['lines']):>10,}")
-    first = sections[0]["start"] if sections else len(document.lines)
+    first = sections[0]["start"]
     if first:
         label = "(not saved: cover and contents)"
         print(f"  {label:<90} {text_length(document.lines[:first]):>10,}")
 
-    warnings = check_sections(sections, form, total_chars)
     for warning in warnings:
         print(f"  WARNING: {warning}")
-    output = save_sections(path, ticker, form, filing_date, sections)
+    output = save_sections(path, ticker, form, filing_date, source_url, sections)
     print(f"  Saved: {output.relative_to(ROOT)}")
     return len(warnings)
 
